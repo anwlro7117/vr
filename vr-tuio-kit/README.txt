@@ -176,6 +176,14 @@
                      blender -b --factory-startup -P build_traps.py     (함정)
                      blender -b --factory-startup -P build_set.py       (문·빛나는 돌·황금상)
                    돌 무늬를 노드로 만들어 텍스처로 구운 뒤 public/assets/temple 에 저장한다 (GPU 있으면 수 분~십여 분).
+  public/assets/ballpark/ 야구장 3D 모델 (블렌더로 만든 그라운드·관중석·좌석·관중·공·배트·글러브·선수·심판, .glb)
+                   모델이 다 오기 전에는 예전 도형으로 보이고, 불러오면 바꿔 끼운다 (게임 규칙은 그대로).
+  blender/build_field.py    그라운드 (잔디·흙·마운드·베이스·흰 줄)        → field.glb
+  blender/build_stadium.py  관중석·지붕·전광판·조명탑·펜스·백네트·좌석·관중 → stadium.glb, seat.glb, fan.glb, seats.json
+  blender/build_gear.py     공·배트·글러브·포수 미트                       → gear.glb
+  blender/build_players.py  선수(홈·포수·원정)·심판, 뼈대 포함             → player_*.glb, umpire.glb
+                   실행: blender -b --factory-startup -P build_field.py  (넷 다 같은 방법, 공용 bb_common.py·bb_park_shape.py)
+                   TK_SKIPTEX=1 이면 그라운드·관중석 반복 텍스처 굽기를 건너뛰고 이미 구운 것을 쓴다.
   public/lava-vr.html   용암 바닥 탈출 (바닥 2면)
   public/trace-vr.html  숫자 따라쓰기 (벽 3면)
   public/moon-vr.html   달 청소부 (벽 3면)

@@ -13,13 +13,15 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
 renderer.setScissorTest(true);
 renderer.setClearColor(0x000000, 1);
+renderer.localClippingEnabled = true;
 function size() { renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5)); renderer.setSize(innerWidth, innerHeight, false); }
 addEventListener('resize', size); size();
 
 /* ---------- 카메라·좌표 ---------- */
 // 카메라는 원점 높이 1.28m, 세로 화각 50°. 2D 판의 픽셀 (px,py) 는 깊이 z 의 평면 위 점으로 옮긴다.
 // 판 높이 h 가 깊이 D 에서 3.2m → 바닥(y=0)이 화면 0.9h 에 온다 (2D 의 땅 높이와 같음).
-const FOV = 50, TAN = Math.tan(FOV / 2 * Math.PI / 180), CAMH = 1.28, D = 3.2 / (2 * TAN), GHOST_Z = D + 0.35;
+// 귀신은 엄폐물보다 앞(GHOST_Z)에 두어 옆 엄폐물·무대에 가리지 않게 하고, 자기 엄폐물 윗선 아래만 잘라(클리핑) 뒤에서 나오는 것처럼 보이게 한다.
+const FOV = 50, TAN = Math.tan(FOV / 2 * Math.PI / 180), CAMH = 1.28, D = 3.2 / (2 * TAN), GHOST_Z = D - 0.45;
 const WALL = {
   left: {yaw: Math.PI / 2, fwd: new THREE.Vector3(-1, 0, 0), right: new THREE.Vector3(0, 0, -1)},
   front: {yaw: 0, fwd: new THREE.Vector3(0, 0, -1), right: new THREE.Vector3(1, 0, 0)},
@@ -116,11 +118,31 @@ class View {
   constructor(b) {
     this.b = b; this.g = new THREE.Group(); scene.add(this.g);
     this.cov = new THREE.Group(); this.g.add(this.cov);
-    this.covSrc = null; this.tm = new Map(); this.boss = null; this.wps = new Map(); this.deco = [];
+    this.covSrc = null; this.tm = new Map(); this.boss = null; this.wps = new Map(); this.deco = []; this.puffs = [];
+  }
+  puff(cv, b) {   // 나올 때 엄폐물 윗선에서 뽀얀 연기
+    const bx = new THREE.Box3().setFromObject(cv), c = bx.getCenter(new THREE.Vector3()), W = WALL[b.wall];
+    const g = new THREE.Group(); g.position.set(c.x, bx.max.y, c.z).addScaledVector(W.fwd, -0.5);
+    const mat = new THREE.MeshBasicMaterial({color: 0xe8eeff, transparent: true, opacity: 0.55, depthWrite: false, fog: false});
+    for (let i = 0; i < 9; i++) {
+      const s = new THREE.Mesh(PUFF_GEO, mat), a = i / 9 * Math.PI * 2;
+      s.userData.v = new THREE.Vector3().copy(W.right).multiplyScalar(Math.cos(a) * 0.5); s.userData.v.y = 0.25 + Math.abs(Math.sin(a)) * 0.3;
+      g.add(s);
+    }
+    g.userData = {t: 0, mat}; this.g.add(g); this.puffs.push(g);
+  }
+  stepPuffs() {
+    for (const g of this.puffs) {
+      const k = g.userData.t / 0.55;
+      g.children.forEach(s => { s.position.copy(s.userData.v).multiplyScalar(ease(Math.min(1, k)) * 0.6); s.scale.setScalar(0.08 + k * 0.16); });
+      g.userData.mat.opacity = 0.55 * Math.max(0, 1 - k);
+    }
+    this.puffs = this.puffs.filter(g => { if (g.userData.t < 0.55) return true; this.g.remove(g); g.userData.mat.dispose(); return false; });
   }
   dispose() { for (const o of this.tm.values()) drop(o); for (const o of this.wps.values()) drop(o); drop(this.boss); this.deco.forEach(drop); scene.remove(this.g); }
-  sync(t, mov) {
+  sync(t, mov, dt) {
     const b = this.b, W = WALL[b.wall], key = stageKey(b);
+    for (const g of this.puffs) g.userData.t += dt;
     this.g.rotation.set(0, 0, 0);
     // 엄폐물: 판이 새로 만든 covers 배열을 보면 다시 쌓는다
     if (b.covers !== this.covSrc) {
@@ -134,21 +156,22 @@ class View {
     const coverOff = Game.phase === 'move' ? (1 - ease(Math.min(1, Game.moveP * 1.4))) * b.rect.w : 0;
     for (const o of this.cov.children) { place(o, b, o.userData.c.x + coverOff, b.rect.h * 0.9, D); o.position.y = 0; }
     // 유령·친구·별
-    const live = new Set();
+    const live = new Set(), cam0 = BASE[b.wall];
     for (const tg of b.targets) {
       live.add(tg);
       let o = this.tm.get(tg);
-      if (!o) { o = new THREE.Group(); const m = inst(targetModel(tg), true); o.add(m); o.userData.m = m; this.g.add(o); this.tm.set(tg, o); }
-      const a = clamp(tg.a, 0, 1), ty = tg.y0 + (tg.y1 - tg.y0) * ease(a), hit = tg.st === 'hit';
-      place(o, b, tg.x + coverOff + Math.sin(tg.t * 3 + tg.wob) * tg.r * 0.08, ty, GHOST_Z);
-      const s = px2m(b, tg.r, GHOST_Z) * 0.95 * (hit ? 1 + (1 - tg.a) * 0.5 : 1);
-      o.scale.setScalar(s);
-      o.rotation.set(0, W.yaw + Math.sin(tg.t * 1.7 + tg.wob) * 0.35, 0, 'YXZ');
-      o.userData.m.rotation.z = Math.sin(tg.t * 4 + tg.wob) * 0.12;
-      if (tg.kind === 'gold') o.userData.m.rotation.y = tg.t * 2.5;
-      setAlpha(o.userData.m, hit ? Math.max(0, tg.a) : 1);
+      if (!o) {
+        o = new THREE.Group(); const m = inst(targetModel(tg), true), plane = new THREE.Plane();
+        m.traverse(n => { if (n.isMesh) n.material.clippingPlanes = [plane]; });
+        o.add(m); Object.assign(o.userData, {m, plane, side: tg.wob > 3 ? 1 : -1, upAt: -1}); this.g.add(o); this.tm.set(tg, o);
+        const cv = this.cov.children.find(c => c.userData.c === tg.c); if (cv) this.puff(cv, b);
+      }
+      const U = o.userData, cv = this.cov.children.find(c => c.userData.c === tg.c);
+      if (cv) clipAbove(U.plane, cv, cam0, W);
+      motion(o, U, tg, b, W, coverOff);
     }
     for (const [tg, o] of this.tm) if (!live.has(tg)) { drop(o); this.tm.delete(tg); }
+    this.stepPuffs(t);
     // 대왕 도깨비
     const B = b.boss;
     if (B && !this.boss) { this.boss = inst('B_King', true); this.g.add(this.boss); }
@@ -186,6 +209,55 @@ class View {
   }
 }
 const WALL_IDX = {left: 0, front: 1, right: 2};
+const PUFF_GEO = new THREE.SphereGeometry(1, 10, 8);
+const BASE = {}; for (const k in WALL) BASE[k] = new THREE.Vector3(0, CAMH, 0);
+
+// 자기 엄폐물 윗선(화면에서 가장 높이 보이는 윗모서리)과 카메라를 지나는 면 → 그 아래는 그리지 않음 = 엄폐물 뒤에 숨은 것처럼
+const _bx = new THREE.Box3(), _p = new THREE.Vector3(), _q = new THREE.Vector3(), _n = new THREE.Vector3();
+function clipAbove(plane, cv, C, W) {
+  _bx.setFromObject(cv); let best = -1e9;
+  for (const x of [_bx.min.x, _bx.max.x]) for (const z of [_bx.min.z, _bx.max.z]) {
+    _q.set(x, _bx.max.y, z).sub(C); const f = _q.dot(W.fwd); if (f <= 0.05) continue;
+    const e = _q.y / f; if (e > best) { best = e; _p.copy(_q); }
+  }
+  _n.crossVectors(W.right, _p).normalize();          // 위쪽을 남기는 방향
+  if (_n.y < 0) _n.negate();
+  plane.setFromNormalAndCoplanarPoint(_n, C);
+}
+
+// 움직임: 쏙 솟아오름(살짝 지나쳤다 내려앉음) + 늘었다 줄었다 + 고개 돌리며 등장, 기다릴 땐 둥실, 숨을 땐 움찔하고 쏙
+const backOut = k => { const c = 1.9; return 1 + (c + 1) * Math.pow(k - 1, 3) + c * Math.pow(k - 1, 2); };
+function motion(o, U, tg, b, W, coverOff) {
+  const a = clamp(tg.a, 0, 1), hit = tg.st === 'hit', R = tg.r;
+  if (tg.st === 'up' && U.upAt < 0) U.upAt = tg.t;
+  let k = a, sy = 1, tilt = 0, turn = 0, bob = 0;
+  if (tg.st === 'rise') {
+    k = backOut(a);                                         // 지나쳤다 돌아옴
+    sy = 1 + 0.28 * Math.sin(Math.PI * Math.min(1, a * 1.2)); // 솟을 때 길쭉
+    tilt = (1 - a) * 0.45 * U.side; turn = (1 - ease(a)) * 1.3 * U.side;
+  } else if (tg.st === 'up') {
+    const u = tg.t - U.upAt;
+    sy = 1 - 0.16 * Math.sin(u * 16) * Math.exp(-u * 7);   // 내려앉으며 납작 → 통통
+    bob = Math.sin(u * 2.6 + tg.wob) * 0.05 + (tg.kind === 'friend' ? Math.abs(Math.sin(u * 4)) * 0.06 : 0);
+    tilt = Math.sin(u * 2.1 + tg.wob) * 0.1;
+    turn = Math.sin(u * 1.3 + tg.wob) * 0.3;
+  } else if (tg.st === 'hide') {
+    k = ease(a); sy = 1 - 0.18 * (1 - a); tilt = (1 - a) * 0.3 * U.side;
+  } else if (hit) {
+    if (U.hitK == null) U.hitK = U.lastK == null ? 1 : U.lastK;   // 맞은 자리에서 빙글 돌며 커지고 사라짐
+    k = U.hitK + (1 - a) * 0.25; turn = (1 - a) * 6; sy = 1;
+  }
+  U.lastK = k;
+  const ty = tg.y0 + (tg.y1 - tg.y0) * k - bob * R * 2;
+  place(o, b, tg.x + coverOff + Math.sin(tg.t * 3 + tg.wob) * R * 0.06, ty, GHOST_Z);
+  const s = px2m(b, R, GHOST_Z) * 0.95 * (hit ? 1 + (1 - a) * 0.5 : 1);
+  o.scale.set(s / Math.sqrt(sy), s * sy, s / Math.sqrt(sy));
+  o.rotation.set(0, W.yaw + turn, 0, 'YXZ');
+  U.m.rotation.z = tilt;
+  if (tg.kind === 'gold') U.m.rotation.y = tg.t * 2.5;
+  if (tg.kind === 'ghost' && /Wisp/.test(U.m.name)) U.m.scale.setScalar(1 + Math.sin(tg.t * 11) * 0.04);
+  setAlpha(U.m, hit ? Math.max(0, a) : 1);
+}
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v)), ease = t => 1 - Math.pow(1 - t, 3);
 function stageKey(b) { return b && b.kind === 'play' && b.stage >= 0 ? STAGES[b.stage].key : (Game.on ? STAGES[Math.max(0, Game.stageIdx)].key : 'hall'); }
 
@@ -204,7 +276,7 @@ function render(dt) {
   const H = innerHeight;
   for (const b of boards) {
     let v = views.get(b); if (!v) { v = new View(b); views.set(b, v); }
-    v.sync(T, mov);
+    v.sync(T, mov, dt);
   }
   renderer.setScissor(0, 0, innerWidth, innerHeight); renderer.setViewport(0, 0, innerWidth, innerHeight); renderer.clear();
   for (const b of boards) {

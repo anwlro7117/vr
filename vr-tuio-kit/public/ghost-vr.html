@@ -238,7 +238,7 @@ class Board{
     this.spawnT-=dt;
     if(this.spawnT<=0&&this.targets.filter(t=>t.st!=='gone').length<this.lv.max){this.spawn();this.spawnT=this.lv.gap*this.rng.range(.7,1.3)}
     for(const t of this.targets){t.t+=dt;
-      if(t.st==='rise'){t.a=Math.min(1,t.a+dt*5);if(t.a>=1)t.st='up';}
+      if(t.st==='rise'){t.a=Math.min(1,t.a+dt*3.2);if(t.a>=1)t.st='up';}
       else if(t.st==='up'){if(t.t>=t.life+.2){if(t.kind==='ghost')this.attack(t);else{t.st='hide'}}}
       else if(t.st==='hide'||t.st==='hit'){t.a-=dt*(t.st==='hit'?3:4);if(t.a<=0){t.st='gone';t.c.busy=false}}}
     this.targets=this.targets.filter(t=>t.st!=='gone');

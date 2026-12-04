@@ -170,6 +170,12 @@
   public/shoot-vr.html  슈퍼 슈터 (3D 축구 슈팅)
   public/baseball-vr.html 무지개 야구왕 (3D)
   public/temple-vr.html 신전 탈출 (3D 달리기)
+  public/assets/temple/ 신전 탈출 3D 모델 (블렌더로 만든 통로·함정·문·황금상, .glb)
+  blender/         신전 모델 만드는 스크립트. 블렌더 5.3 설치 후 이 폴더에서:
+                     blender -b --factory-startup -P build_segment.py   (통로)
+                     blender -b --factory-startup -P build_traps.py     (함정)
+                     blender -b --factory-startup -P build_set.py       (문·빛나는 돌·황금상)
+                   돌 무늬를 노드로 만들어 텍스처로 구운 뒤 public/assets/temple 에 저장한다 (GPU 있으면 수 분~십여 분).
   public/lava-vr.html   용암 바닥 탈출 (바닥 2면)
   public/trace-vr.html  숫자 따라쓰기 (벽 3면)
   public/moon-vr.html   달 청소부 (벽 3면)

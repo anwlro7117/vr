@@ -78,8 +78,8 @@
     (브리지 1번 먼저 켜고, 벽 3면 모서리 보정 끝낸 뒤 실행)
     놀이: 3팀 대결 / 2팀 대결(정면 점수판) / 다 같이. 시작 버튼도 벽 터치로 누른다.
     게임 안 "화면 설정"은 건드릴 필요 없다. 벽 위치는 config.json 값이 자동으로 들어간다.
-  5_ghost_game.bat → 유령 잡기 대작전. 숲 → 마을 → 성 → 대왕 유령 순서로 장면이 바뀐다 (약 1분 30초).
-    가리개 뒤에서 튀어나온 유령을 콕. 고리가 줄기 전에 빨리 누를수록 점수 많음. 동물 친구 누르면 -3.
+  5_ghost_game.bat → 유령 잡기 대작전 (3D, 으스스 아파트). 복도 → 지하 주차장 → 옥상 → 대왕 도깨비 순서 (약 1분 30초).
+    신발장·택배 상자·드럼통·장독 뒤에서 튀어나온 귀신(도깨비·달걀귀신·구미호·도깨비불)을 콕. 고리가 줄기 전에 빨리 누를수록 점수 많음. 동물 친구 누르면 -3.
     놀이: 다 같이(3면) / 3팀 대결 / 정면만. 난이도·높이 선택.
   6_keeper_game.bat → 슈퍼 골키퍼 (3D). 정면 벽 = 골대. 키커가 찬 공이 날아오면 도착하는 곳을 손으로 막는다.
   13_shoot_game.bat → 슈퍼 슈터 (3D). 정면 벽 = 골대. 진짜 공(말랑한 공)을 벽에 차거나 던지면 맞은 자리로 슛.
@@ -165,7 +165,11 @@
   launch.js        모니터별 크롬 키오스크 실행 (크롬 없으면 엣지). span = 벽 3면, floor = 바닥 2면
   config.json      포트, 화면-모니터 번호, 화면별 센서 좌표 구역
   public/fruit-vr.html  과일 베기 VR실 판
-  public/ghost-vr.html  유령 잡기 대작전
+  public/ghost-vr.html  유령 잡기 대작전 (규칙·점수·터치는 2D 좌표, 그림은 ghost-3d.js 가 3D 로. 3D 를 못 켜면 예전 2D 그림)
+  public/ghost-3d.js    유령 잡기 3D 화면 (세 벽 카메라, 2D 좌표 → 3D 위치)
+  public/assets/ghost/  유령 잡기 3D 모델: chars.glb(귀신·동물 친구·대왕 도깨비·별), props.glb(엄폐물), env_hall/parking/roof.glb(무대)
+  blender/build_ghost_chars.py · build_ghost_props.py · build_ghost_env.py  위 모델 만드는 스크립트 (공용 gh_common.py)
+                   실행: blender -b --factory-startup -P build_ghost_env.py  (TK_SKIPTEX=1 이면 벽·바닥 텍스처 굽기 생략)
   public/keeper-vr.html 슈퍼 골키퍼 (3D, public/lib/three.module.min.js 사용)
   public/shoot-vr.html  슈퍼 슈터 (3D 축구 슈팅)
   public/baseball-vr.html 무지개 야구왕 (3D)

@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>5면 시험 (벽 3 + 바닥 2)</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; cursor: crosshair; user-select: none; touch-action: none; }
+  canvas { position: fixed; left: 0; top: 0; display: block; }
+  #ov { pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<canvas id="ov"></canvas>
+<script src="/tuio-pointer.js"></script>
+<script src="/five-layout.js"></script>
+<script type="importmap">{"imports":{"three":"/lib/three.module.min.js"}}</script>
+<script type="module">
+// 0단계 기술 확인: ① 벽 3면 + 바닥 2면을 창 하나로 ② 벽·바닥 터치 동시 수신 ③ 3D 속도
+import * as THREE from 'three';
+
+const FONT = '"Noto Sans KR","Malgun Gothic",sans-serif';
+const L = window.FiveLayout, WALLS = ['left', 'front', 'right'], FLOORS = ['floorL', 'floorR'];
+const load = (k, d) => { try { const v = localStorage.getItem('five.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
+const save = (k, v) => { try { localStorage.setItem('five.' + k, JSON.stringify(v)); } catch (e) {} };
+
+const S = {
+  level: load('testLevel', 2),          // 1 적게 / 2 보통 / 3 많이
+  shadow: load('testShadow', true),
+  scale: load('testScale', 1),          // 렌더 해상도 1 / 0.75 / 0.5
+  rot: load('floorRot', { floorL: 0, floorR: 0 }),   // 바닥 그림 돌리기(도) — 게임도 이 값을 쓴다
+  panel: true,
+};
+const count = { left: 0, front: 0, right: 0, floorL: 0, floorR: 0 };
+let maxTogether = 0, maxWallFloor = false;
+
+// ---------- 3D 기본 ----------
+const cv = document.getElementById('cv'), ov = document.getElementById('ov'), g2 = ov.getContext('2d');
+const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, powerPreference: 'high-performance' });
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.setScissorTest(true);
+const gpu = (() => { const gl = renderer.getContext(), e = gl.getExtension('WEBGL_debug_renderer_info'); return e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : '알 수 없음'; })();
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9cc7ea);
+scene.fog = new THREE.Fog(0x9cc7ea, 30, 90);
+scene.add(new THREE.HemisphereLight(0xdfefff, 0x5a5040, 1.2));
+const sun = new THREE.DirectionalLight(0xfff2dd, 2.4);
+sun.position.set(25, 40, 15);
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 120 });
+scene.add(sun, sun.target);
+
+// 벽 카메라 3대: 사람 눈높이에서 왼쪽·앞·오른쪽 (가로 90도씩 이어짐)
+const cams = {};
+const YAW = { left: Math.PI / 2, front: 0, right: -Math.PI / 2 };
+for (const k of WALLS) { const c = new THREE.PerspectiveCamera(60, 16 / 9, 0.05, 200); c.position.set(0, 1.2, 0); c.rotation.set(0, YAW[k], 0, 'YXZ'); cams[k] = c; }
+
+// 바닥 카메라 2대: 땅속 아래 따로 만든 '바닥 무대'(y=-100)를 위에서 내려다봄
+const FY = -100, FW = 8;
+const fcams = {};
+for (const k of FLOORS) fcams[k] = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 50);
+
+function tex(w, h, draw) { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; }
+
+// ---------- 동네 (속도 시험용 짐) ----------
+const winTex = tex(256, 256, (c, w, h) => {
+  c.fillStyle = '#c9c2b5'; c.fillRect(0, 0, w, h);
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) { c.fillStyle = (x + y) % 3 ? '#3b5568' : '#e8d58a'; c.fillRect(x * 64 + 14, y * 64 + 12, 36, 40); }
+});
+winTex.wrapS = winTex.wrapT = THREE.RepeatWrapping;
+const fireTex = tex(128, 128, (c) => {
+  const g = c.createRadialGradient(64, 70, 4, 64, 64, 62);
+  g.addColorStop(0, 'rgba(255,250,200,1)'); g.addColorStop(0.35, 'rgba(255,170,40,0.9)'); g.addColorStop(0.7, 'rgba(230,60,10,0.45)'); g.addColorStop(1, 'rgba(120,20,0,0)');
+  c.fillStyle = g; c.fillRect(0, 0, 128, 128);
+});
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), new THREE.MeshStandardMaterial({ color: 0x6f7378, roughness: 0.95 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+
+let town = null, fires = [];
+function rng(seed) { return () => ((seed = (seed * 16807) % 2147483647) / 2147483647); }
+const LEVELS = { 1: { b: 40, t: 60, car: 20, fire: 10 }, 2: { b: 120, t: 180, car: 60, fire: 30 }, 3: { b: 320, t: 480, car: 160, fire: 80 } };
+function buildTown() {
+  if (town) { scene.remove(town); town.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); }
+  town = new THREE.Group(); fires = [];
+  const n = LEVELS[S.level], r = rng(7), m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), sc = new THREE.Vector3(), col = new THREE.Color();
+  const place = (rMin, rMax) => { const a = r() * Math.PI * 2, d = rMin + r() * (rMax - rMin); return [Math.cos(a) * d, Math.sin(a) * d, a]; };
+  const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+  const bld = new THREE.InstancedMesh(box, new THREE.MeshStandardMaterial({ map: winTex, roughness: 0.8 }), n.b);
+  const tops = [];
+  for (let i = 0; i < n.b; i++) {
+    const [x, z, a] = place(10, 70), w = 4 + r() * 6, h = 5 + r() * 22, d = 4 + r() * 6;
+    m.compose(p.set(x, 0, z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -a), sc.set(w, h, d));
+    bld.setMatrixAt(i, m); bld.setColorAt(i, col.setHSL(r() * 0.12, 0.25, 0.55 + r() * 0.3));
+    tops.push([x, h, z]);
+  }
+  const cone = new THREE.ConeGeometry(1, 1, 8).translate(0, 0.5, 0);
+  const trees = new THREE.InstancedMesh(cone, new THREE.MeshStandardMaterial({ color: 0x3f7a3a, roughness: 1 }), n.t);
+  for (let i = 0; i < n.t; i++) { const [x, z] = place(5, 60), s = 1 + r() * 1.5; trees.setMatrixAt(i, m.compose(p.set(x, 0, z), q.identity(), sc.set(s, s * 3, s))); }
+  const cars = new THREE.InstancedMesh(box, new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.5, roughness: 0.35 }), n.car);
+  for (let i = 0; i < n.car; i++) { const [x, z, a] = place(6, 9); cars.setMatrixAt(i, m.compose(p.set(x, 0, z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -a + Math.PI / 2), sc.set(1.8, 1.4, 4))); cars.setColorAt(i, col.setHSL(r(), 0.7, 0.5)); }
+  for (const im of [bld, trees, cars]) { im.castShadow = im.receiveShadow = true; town.add(im); }
+  const fmat = new THREE.SpriteMaterial({ map: fireTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
+  for (let i = 0; i < n.fire; i++) {
+    const t = tops[Math.floor(r() * tops.length)], s = new THREE.Sprite(fmat);
+    s.position.set(t[0], t[1] * (0.4 + r() * 0.6), t[2]); s.userData = { base: 3 + r() * 3, ph: r() * 10, life: 1 };
+    town.add(s); fires.push(s);
+  }
+  scene.add(town);
+}
+
+// ---------- 바닥 무대 (방향 확인 글자 + 칸) ----------
+const floorTex = tex(2048, 576, (c, w, h) => {
+  c.fillStyle = '#20343a'; c.fillRect(0, 0, w, h);
+  c.strokeStyle = 'rgba(255,255,255,.18)'; c.lineWidth = 2;
+  for (let x = 0; x <= w; x += 64) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke(); }
+  for (let y = 0; y <= h; y += 64) { c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); }
+  c.strokeStyle = '#ffd24a'; c.lineWidth = 8; c.beginPath(); c.moveTo(w / 2, 0); c.lineTo(w / 2, h); c.stroke();
+  c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.font = `900 44px ${FONT}`; c.fillText('▲ 정면 벽 쪽 ▲', w / 4, 40); c.fillText('▲ 정면 벽 쪽 ▲', w * 3 / 4, 40);
+  c.fillStyle = '#9fe6ff'; c.font = `900 84px ${FONT}`; c.fillText('바닥 왼쪽', w / 4, h / 2); c.fillText('바닥 오른쪽', w * 3 / 4, h / 2);
+  c.fillStyle = '#ffd9a0'; c.font = `900 36px ${FONT}`;
+  c.save(); c.translate(36, h / 2); c.rotate(-Math.PI / 2); c.fillText('◀ 왼쪽 벽 쪽', 0, 0); c.restore();
+  c.save(); c.translate(w - 36, h / 2); c.rotate(Math.PI / 2); c.fillText('오른쪽 벽 쪽 ▶', 0, 0); c.restore();
+  c.fillStyle = 'rgba(255,255,255,.6)'; c.font = `700 32px ${FONT}`; c.fillText('▼ 뒤쪽 ▼', w / 4, h - 30); c.fillText('▼ 뒤쪽 ▼', w * 3 / 4, h - 30);
+});
+const stage = new THREE.Mesh(new THREE.PlaneGeometry(FW, FW / 2 * 9 / 16), new THREE.MeshBasicMaterial({ map: floorTex }));
+stage.rotation.x = -Math.PI / 2; stage.position.y = FY; scene.add(stage);
+
+// ---------- 화면 배치 ----------
+let W = 0, H = 0, R = {};
+function layout() {
+  W = innerWidth; H = innerHeight;
+  renderer.setPixelRatio(S.scale); renderer.setSize(W, H, false);
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  ov.width = W; ov.height = H;
+  R = L.rects();
+  for (const k of WALLS) { const r = R[k], c = cams[k]; c.aspect = r.w / r.h; c.fov = 2 * Math.atan(Math.tan(Math.PI / 4) / c.aspect) * 180 / Math.PI; c.updateProjectionMatrix(); }
+  // 바닥 왼쪽 = 무대 왼쪽 절반, 바닥 오른쪽 = 오른쪽 절반. 돌리기 값만큼 카메라를 돌림.
+  FLOORS.forEach((k, i) => {
+    const r = R[k], c = fcams[k], hw = FW / 4, hh = hw * r.h / r.w, a = (S.rot[k] || 0) * Math.PI / 180;
+    const side = a % Math.PI ? [hh, hw] : [hw, hh];
+    Object.assign(c, { left: -side[0], right: side[0], top: side[1], bottom: -side[1] });
+    c.position.set((i ? 1 : -1) * FW / 4, FY + 10, 0);
+    c.up.set(Math.sin(a), 0, -Math.cos(a)); c.lookAt(c.position.x, FY, 0); c.updateProjectionMatrix();
+  });
+  dirty = true;
+}
+addEventListener('resize', layout);
+
+// ---------- 터치 ----------
+const ptrs = new Map(), marks = [], arcs = [], rings = [];
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+let AC = null;
+function beep(f, d = 0.12, type = 'sine') {
+  try {
+    AC = AC || new AudioContext(); const o = AC.createOscillator(), g = AC.createGain();
+    o.type = type; o.frequency.value = f; g.gain.setValueAtTime(0.25, AC.currentTime); g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + d);
+    o.connect(g).connect(AC.destination); o.start(); o.stop(AC.currentTime + d);
+  } catch (e) {}
+}
+function speak(t) { try { const u = new SpeechSynthesisUtterance(t); u.lang = 'ko-KR'; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {} }
+function toNdc(x, y, r) { ndc.set(((x - r.x) / r.w) * 2 - 1, -((y - r.y) / r.h) * 2 + 1); }
+
+const arcMat = new THREE.LineBasicMaterial({ color: 0x8fd8ff, transparent: true });
+function hoseTo(k, x, y) {
+  // 그 벽 화면 아래 가운데에서 터치한 곳으로 물줄기 (소방관 놀이 미리보기)
+  const r = R[k], cam = cams[k]; toNdc(x, y, r); ray.setFromCamera(ndc, cam);
+  const hit = ray.intersectObjects(town ? [ground, ...town.children.filter((o) => o.isInstancedMesh)] : [ground])[0];
+  const end = hit ? hit.point : ray.ray.at(25, new THREE.Vector3());
+  const start = new THREE.Vector3(0, -0.6, -0.6).applyEuler(cam.rotation).add(cam.position);
+  const pts = [], lift = Math.max(1.5, start.distanceTo(end) * 0.18);
+  for (let i = 0; i <= 32; i++) { const t = i / 32, v = start.clone().lerp(end, t); v.y += Math.sin(t * Math.PI) * lift; pts.push(v); }
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), arcMat.clone());
+  scene.add(line); arcs.push({ o: line, t0: performance.now() });
+  for (const f of fires) if (f.position.distanceTo(end) < 6) f.userData.life = Math.max(0.15, f.userData.life - 0.35);
+}
+const ringGeo = new THREE.RingGeometry(0.16, 0.22, 40);
+function ringAt(k, x, y) {
+  const r = R[k]; toNdc(x, y, r); ray.setFromCamera(ndc, fcams[k]);
+  const hit = ray.intersectObject(stage)[0]; if (!hit) return;
+  const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xffe36a, transparent: true, side: THREE.DoubleSide }));
+  m.rotation.x = -Math.PI / 2; m.position.copy(hit.point).setY(FY + 0.02); scene.add(m); rings.push({ o: m, t0: performance.now() });
+}
+addEventListener('pointerdown', (e) => {
+  const k = L.at(e.clientX, e.clientY, R); if (!k) return;
+  ptrs.set(e.pointerId, { k, x: e.clientX, y: e.clientY, t0: performance.now(), tuio: e.pointerId >= 1000 });
+  count[k]++;
+  const live = [...ptrs.values()];
+  maxTogether = Math.max(maxTogether, live.length);
+  if (live.some((p) => L.isWall(p.k)) && live.some((p) => !L.isWall(p.k))) maxWallFloor = true;
+  if (L.isWall(k)) { hoseTo(k, e.clientX, e.clientY); beep(660 + WALLS.indexOf(k) * 110); }
+  else { ringAt(k, e.clientX, e.clientY); beep(180, 0.18, 'triangle'); }
+  dirty = true;
+});
+addEventListener('pointermove', (e) => { const p = ptrs.get(e.pointerId); if (p) { p.x = e.clientX; p.y = e.clientY; dirty = true; } });
+const up = (e) => { const p = ptrs.get(e.pointerId); if (!p) return; marks.push({ x: p.x, y: p.y, t0: performance.now(), wall: L.isWall(p.k) }); ptrs.delete(e.pointerId); dirty = true; };
+addEventListener('pointerup', up); addEventListener('pointercancel', up);
+
+// ---------- 키 ----------
+addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+  if ('123'.includes(k)) { S.level = +k; save('testLevel', S.level); buildTown(); fps.reset(); }
+  else if (k === 's') { S.shadow = !S.shadow; save('testShadow', S.shadow); fps.reset(); }
+  else if (k === 'r') { S.scale = S.scale === 1 ? 0.75 : S.scale === 0.75 ? 0.5 : 1; save('testScale', S.scale); layout(); fps.reset(); }
+  else if (k === 'a' || k === 'd') { const f = k === 'a' ? 'floorL' : 'floorR'; S.rot[f] = ((S.rot[f] || 0) + 90) % 360; save('floorRot', S.rot); layout(); }
+  else if (k === 'f') { for (const f of FLOORS) S.rot[f] = ((S.rot[f] || 0) + 180) % 360; save('floorRot', S.rot); layout(); }
+  else if (k === 'c') { for (const f in count) count[f] = 0; maxTogether = 0; maxWallFloor = false; fps.reset(); }
+  else if (k === 'h') S.panel = !S.panel;
+  else if (k === 'v') speak('소방관 출동! 불을 콩 쳐서 꺼 주세요!');
+  dirty = true;
+});
+
+// ---------- 속도 측정 ----------
+const fps = {
+  ts: [], t10: [], start: performance.now(),
+  reset() { this.ts = []; this.t10 = []; this.start = performance.now(); },
+  tick(now) {
+    this.ts.push(now); while (this.ts.length && now - this.ts[0] > 1000) this.ts.shift();
+    if (now - this.start > 1500) { this.t10.push({ t: now, f: this.ts.length }); while (this.t10.length && now - this.t10[0].t > 10000) this.t10.shift(); }
+  },
+  now() { return this.ts.length; },
+  avg() { return this.t10.length ? this.t10.reduce((s, a) => s + a.f, 0) / this.t10.length : 0; },
+  min() { return this.t10.length ? Math.min(...this.t10.map((a) => a.f)) : 0; },
+};
+
+// ---------- 글자·표시 (2D 위층) ----------
+let dirty = true, lastPanel = 0;
+function drawOverlay(now) {
+  g2.clearRect(0, 0, W, H);
+  g2.textAlign = 'center'; g2.textBaseline = 'middle';
+  for (const k of L.IDS) {
+    const r = R[k], wall = L.isWall(k);
+    g2.strokeStyle = wall ? 'rgba(255,255,255,.7)' : 'rgba(255,220,90,.8)'; g2.lineWidth = 4; g2.strokeRect(r.x + 2, r.y + 2, r.w - 4, r.h - 4);
+    if (wall) {   // 벽 아래 1/4 = 센서 약한 곳
+      g2.fillStyle = 'rgba(0,0,0,.28)'; g2.fillRect(r.x, r.y + r.h * 0.75, r.w, r.h * 0.25);
+      g2.fillStyle = 'rgba(255,255,255,.55)'; g2.font = `700 ${r.h * 0.03}px ${FONT}`; g2.fillText('여기 아래는 센서가 약해요 (목표 안 둠)', r.x + r.w / 2, r.y + r.h * 0.875);
+    }
+    g2.fillStyle = 'rgba(0,0,0,.55)'; g2.fillRect(r.x + r.w / 2 - r.h * 0.2, r.y + 12, r.h * 0.4, r.h * 0.085);
+    g2.fillStyle = '#fff'; g2.font = `900 ${r.h * 0.04}px ${FONT}`; g2.fillText(`${L.NAMES[k]} · ${count[k]}번`, r.x + r.w / 2, r.y + 12 + r.h * 0.0425);
+    if (!wall && S.rot[k]) { g2.fillStyle = '#ffd24a'; g2.font = `700 ${r.h * 0.03}px ${FONT}`; g2.fillText(`그림 ${S.rot[k]}° 돌림`, r.x + r.w / 2, r.y + r.h * 0.14); }
+  }
+  // 누르고 있는 점
+  for (const p of ptrs.values()) {
+    const rr = R[p.k].h * 0.05;
+    g2.beginPath(); g2.arc(p.x, p.y, rr, 0, Math.PI * 2); g2.fillStyle = L.isWall(p.k) ? 'rgba(80,200,255,.5)' : 'rgba(255,220,80,.5)'; g2.fill();
+    g2.lineWidth = 5; g2.strokeStyle = '#fff'; g2.stroke();
+    g2.fillStyle = '#fff'; g2.font = `800 ${rr * 0.55}px ${FONT}`; g2.fillText(p.tuio ? '센서' : '마우스', p.x, p.y - rr * 1.5);
+  }
+  for (let i = marks.length - 1; i >= 0; i--) {
+    const m = marks[i], t = (now - m.t0) / 600; if (t > 1) { marks.splice(i, 1); continue; }
+    g2.beginPath(); g2.arc(m.x, m.y, 30 + t * 60, 0, Math.PI * 2); g2.lineWidth = 4; g2.strokeStyle = `rgba(255,255,255,${1 - t})`; g2.stroke();
+  }
+  if (!S.panel) return;
+  const f = R.front, x = f.x + 24, lh = f.h * 0.034;
+  const lines = [
+    [`속도: 지금 ${fps.now()} fps · 10초 평균 ${fps.avg().toFixed(0)} · 최저 ${fps.min()}`, fps.avg() >= 50 || !fps.t10.length ? '#9f9' : fps.avg() >= 30 ? '#ff9' : '#f88'],
+    [`그리는 크기 ${Math.round(W * S.scale)}×${Math.round(H * S.scale)} (${S.scale * 100}%) · 짐 ${['', '적게', '보통', '많이'][S.level]} · 그림자 ${S.shadow ? '켬' : '끔'}`, '#fff'],
+    [`화면 배치: ${L.mode() === 'screens' ? '5면 화면 위치 사용' : '창을 5칸으로 나눔 (집 PC 시험)'} · 그래픽카드: ${gpu}`, '#ddd'],
+    [`동시에 누른 최대 ${maxTogether}개 · 벽과 바닥 동시에: ${maxWallFloor ? '됨 ✔' : '아직'}`, maxWallFloor ? '#9f9' : '#fff'],
+    ['키: 1·2·3 짐  S 그림자  R 해상도  A·D 바닥 그림 90° 돌리기  F 바닥 둘 다 뒤집기  V 목소리  C 기록 지우기  H 숨기기', '#bbb'],
+  ];
+  g2.fillStyle = 'rgba(0,0,0,.6)'; g2.fillRect(f.x + 10, f.y + f.h * 0.12, f.w - 20, lh * (lines.length + 0.6));
+  g2.textAlign = 'left';
+  lines.forEach(([t, c], i) => { g2.fillStyle = c; g2.font = `${i ? 700 : 900} ${lh * 0.62}px ${FONT}`; g2.fillText(t, x, f.y + f.h * 0.12 + lh * (i + 0.8)); });
+}
+
+// ---------- 돌리기 ----------
+function frame(now) {
+  requestAnimationFrame(frame);
+  fps.tick(now);
+  sun.castShadow = S.shadow;
+  const t = now / 1000;
+  for (const f of fires) {
+    const u = f.userData; u.life = Math.min(1, u.life + 0.0015);
+    const s = u.base * u.life * (0.85 + 0.15 * Math.sin(t * 9 + u.ph));
+    f.scale.set(s, s * 1.3, 1);
+  }
+  for (let i = arcs.length - 1; i >= 0; i--) { const a = arcs[i], k = (now - a.t0) / 700; if (k > 1) { scene.remove(a.o); a.o.geometry.dispose(); arcs.splice(i, 1); } else a.o.material.opacity = 1 - k; }
+  for (let i = rings.length - 1; i >= 0; i--) { const a = rings[i], k = (now - a.t0) / 700; if (k > 1) { scene.remove(a.o); a.o.material.dispose(); rings.splice(i, 1); } else { a.o.scale.setScalar(1 + k * 3); a.o.material.opacity = 1 - k; } }
+
+  for (const k of WALLS) { const r = R[k], y = H - r.y - r.h; renderer.setViewport(r.x, y, r.w, r.h); renderer.setScissor(r.x, y, r.w, r.h); renderer.render(scene, cams[k]); }
+  for (const k of FLOORS) { const r = R[k], y = H - r.y - r.h; renderer.setViewport(r.x, y, r.w, r.h); renderer.setScissor(r.x, y, r.w, r.h); renderer.render(scene, fcams[k]); }
+
+  if (dirty || ptrs.size || marks.length || now - lastPanel > 250) { drawOverlay(now); dirty = false; lastPanel = now; }
+}
+buildTown();
+layout();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

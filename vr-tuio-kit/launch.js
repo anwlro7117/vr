@@ -3,6 +3,7 @@
 //   node launch.js identify  → 모든 모니터에 번호 크게 표시 (config "monitor" 번호 찾기용)
 //   node launch.js list      → 모니터 목록 출력
 //   node launch.js game.html → 화면 5개 모두에 game.html?d=화면id 띄우기 (public 폴더 안 파일)
+//   node launch.js span x.html / floor x.html / all x.html → 창 하나를 벽 3면 / 바닥 2면 / 벽+바닥 5면에 걸쳐 띄우기
 const { execFileSync, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -101,6 +102,35 @@ if (cmd === 'list') {
     `--window-position=${x0},${y0}`, `--window-size=${x1 - x0},${y1 - y0}`, `--app=${BASE}/${page}${hash}`],
     { detached: true, stdio: 'ignore' }).unref();
   console.log(`바닥 전체 (${x0},${y0} ${x1 - x0}x${y1 - y0}) ← ${page}`);
+  const op = pick(config.operatorScreen, config.operatorMonitor);
+  if (op) open(`${BASE}/`, op, 'operator', false);
+} else if (cmd === 'all') {
+  // 창 하나를 벽 3면 + 바닥 2면에 걸쳐 띄움:  node launch.js all five-test.html
+  // 주소 뒤에 #walls=좌;정면;우&floors=바닥왼;바닥오 (각 x,y,w,h) 를 붙여 준다.
+  const page = process.argv[3] || 'five-test.html';
+  const scr = (k) => config.displays.find((d) => d.id === k)?.screen;
+  const walls = ['left', 'front', 'right'].map(scr);
+  if (!walls.every((s) => s && s.w)) { console.log('!! config.json 에 벽 3면(left·front·right) screen 이 없음'); process.exit(1); }
+  let floors = ['floorL', 'floorR'].map(scr).filter((s) => s && s.w);
+  if (floors.length < 2) {
+    // 바닥이 config 에 없으면 고속 트래커 기본 위치(벽 오른쪽에 이어서) → 윈도우 DISPLAY 1·2 순서로 찾는다
+    const fx = walls[2].x + walls[2].w;
+    const guess = [fx, fx + walls[2].w].map((x) => mons.find((m) => m.x === x)).filter(Boolean);
+    floors = (guess.length === 2 ? guess : [byN(1), byN(2)].filter(Boolean)).map((m) => ({ x: m.x, y: m.y, w: m.w, h: m.h }));
+    console.log(floors.length === 2 ? `바닥 화면이 config.json 에 없어 위치를 짐작함: x=${floors[0].x}, ${floors[1].x}` : '!! 바닥 화면을 못 찾음 — 벽만 띄움');
+  }
+  floors.sort((a, b) => a.x - b.x);
+  const S = [...walls, ...floors];
+  const x0 = Math.min(...S.map((s) => s.x)), y0 = Math.min(...S.map((s) => s.y));
+  const x1 = Math.max(...S.map((s) => s.x + s.w)), y1 = Math.max(...S.map((s) => s.y + s.h));
+  const enc = (a) => a.map((s) => [s.x, s.y, s.w, s.h].join(',')).join(';');
+  const hash = '#walls=' + enc(walls) + (floors.length === 2 ? '&floors=' + enc(floors) : '');
+  const dir = path.join(os.tmpdir(), 'vrtuio_all');
+  spawn(browser(), [`--user-data-dir=${dir}`, '--no-first-run', '--no-default-browser-check', '--disable-session-crashed-bubble',
+    '--disable-features=TranslateUI', '--overscroll-history-navigation=0', '--disable-pinch', '--autoplay-policy=no-user-gesture-required',
+    `--window-position=${x0},${y0}`, `--window-size=${x1 - x0},${y1 - y0}`, `--app=${BASE}/${page}${hash}`],
+    { detached: true, stdio: 'ignore' }).unref();
+  console.log(`벽+바닥 전체 (${x0},${y0} ${x1 - x0}x${y1 - y0}) ← ${page}`);
   const op = pick(config.operatorScreen, config.operatorMonitor);
   if (op) open(`${BASE}/`, op, 'operator', false);
 } else {
